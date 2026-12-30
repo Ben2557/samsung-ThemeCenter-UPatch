@@ -1,0 +1,51 @@
+# Builds the flashable zip and attaches it to the GitHub release.
+# Runs when a version tag (v1.0, v2.0...) is pushed. The tag message gives the title and the notes.
+name: Release zip
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Build and attach the zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODULE: ThemeCenter-UPatch
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # The checkout step drops the tag message, fetch the real tag again
+          git fetch -qf origin "refs/tags/$tag:refs/tags/$tag"
+
+          # v1.0, 1.0 and 1 are the same version
+          short() { local v="${1#v}"; echo "${v%.0}"; }
+          version="$(git show "refs/tags/$tag^{commit}:module.prop" | sed -n 's/^version=//p')"
+          if [ "$(short "$version")" != "$(short "$tag")" ]; then
+            echo "::error::module.prop says version=$version, but the tag is $tag"
+            exit 1
+          fi
+
+          zip="$MODULE-$tag.zip"
+          git archive --format=zip -9 -o "$zip" "refs/tags/$tag"
+          unzip -tq "$zip"
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            title="$(git tag -l --format='%(contents:subject)' "$tag")"
+            git tag -l --format='%(contents:body)' "$tag" > notes.md
+            gh release create "$tag" "$zip" --verify-tag --title "$title" --notes-file notes.md
+          # An existing file is never replaced
+          elif gh release view "$tag" --json assets --jq '.assets[].name' | grep -qxF "$zip"; then
+            echo "$zip is already attached."
+          else
+            gh release upload "$tag" "$zip"
+          fi
